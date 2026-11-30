@@ -17,6 +17,7 @@ use std::hash::BuildHasher;
 use std::hash::Hash;
 use std::hash::RandomState;
 use std::iter::{FromIterator, IntoIterator};
+use std::marker::PhantomData;
 use std::ops::Index;
 
 use std::sync::atomic::AtomicBool;
@@ -683,7 +684,36 @@ pub struct LockFreeFrozenVec<T: Copy> {
     data: [AtomicPtr<T>; NUM_BUFFERS],
     len: AtomicUsize,
     locked: AtomicBool,
+    _marker: PhantomData<*const T>,
 }
+
+// SAFETY: `LockFreeFrozenVec<T>` owns its heap buffers and exposes `T` only by value,
+// so transferring it across threads is sound when `T: Send`.
+unsafe impl<T: Copy + Send> Send for LockFreeFrozenVec<T> {}
+
+// SAFETY: Shared access to `LockFreeFrozenVec<T>` only pushes `T` values and copies
+// `T` out by value, never sharing `&T` references to buffer entries across threads.
+// Because `T: Copy` cannot contain inline `UnsafeCell`s, this is equivalent to
+// `Mutex<Vec<T>>` and is sound when `T: Send`.
+unsafe impl<T: Copy + Send> Sync for LockFreeFrozenVec<T> {}
+
+#[cfg(doctest)]
+/// ```compile_fail
+/// use elsa::sync::LockFreeFrozenVec;
+/// use std::cell::Cell;
+///
+/// fn assert_send<T: Send>() {}
+/// assert_send::<LockFreeFrozenVec<&Cell<u64>>>();
+/// ```
+///
+/// ```compile_fail
+/// use elsa::sync::LockFreeFrozenVec;
+/// use std::cell::Cell;
+///
+/// fn assert_sync<T: Sync>() {}
+/// assert_sync::<LockFreeFrozenVec<&Cell<u64>>>();
+/// ```
+mod lock_free_frozen_vec_send_sync_doctests {}
 
 impl<T: Copy> Drop for LockFreeFrozenVec<T> {
     fn drop(&mut self) {
@@ -724,6 +754,7 @@ impl<T: Copy> LockFreeFrozenVec<T> {
             data: Self::null(),
             len: AtomicUsize::new(0),
             locked: AtomicBool::new(false),
+            _marker: PhantomData,
         }
     }
 

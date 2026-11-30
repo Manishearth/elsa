@@ -1,6 +1,19 @@
+use std::cell::Cell;
+use std::marker::PhantomData;
 use std::num::NonZeroU64;
 
 use elsa::sync::LockFreeFrozenVec;
+
+#[test]
+fn test_lockfree_send_sync() {
+    fn assert_send<T: Send>() {}
+    fn assert_sync<T: Sync>() {}
+
+    assert_send::<LockFreeFrozenVec<u64>>();
+    assert_sync::<LockFreeFrozenVec<u64>>();
+    assert_send::<LockFreeFrozenVec<PhantomData<Cell<()>>>>();
+    assert_sync::<LockFreeFrozenVec<PhantomData<Cell<()>>>>();
+}
 
 #[test]
 fn test_lockfree_clone_push_race() {
