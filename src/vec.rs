@@ -1,4 +1,4 @@
-use std::cell::UnsafeCell;
+use std::cell::RefCell;
 use std::cmp::Ordering;
 use std::iter::FromIterator;
 use std::ops::Index;
@@ -8,18 +8,17 @@ use stable_deref_trait::StableDeref;
 /// Append-only version of `std::vec::Vec` where
 /// insertion does not require mutable access
 pub struct FrozenVec<T> {
-    vec: UnsafeCell<Vec<T>>,
-    // XXXManishearth do we need a reentrancy guard here as well?
-    // StableDeref may not guarantee that there are no side effects
+    // `RefCell` guards against reentrant mutation during `Clone`, `PartialEq`, and `Deref`.
+    vec: RefCell<Vec<T>>,
 }
 
-// safety: UnsafeCell implies !Sync
+// safety: RefCell implies !Sync
 
 impl<T> FrozenVec<T> {
     /// Constructs a new, empty vector.
     pub const fn new() -> Self {
         Self {
-            vec: UnsafeCell::new(Vec::new()),
+            vec: RefCell::new(Vec::new()),
         }
     }
 }
@@ -30,39 +29,39 @@ impl<T> FrozenVec<T> {
 
     /// Appends an element to the back of the vector.
     pub fn push(&self, val: T) {
-        unsafe {
-            let vec = self.vec.get();
-            (*vec).push(val)
-        }
+        self.vec.borrow_mut().push(val);
     }
 
     /// Reserves space for at least `additional` more elements.
     ///
     /// See [`Vec::reserve()`] for details.
     pub fn reserve(&self, additional: usize) {
-        unsafe {
-            let vec = self.vec.get();
-            (*vec).reserve(additional)
-        }
+        self.vec.borrow_mut().reserve(additional);
     }
 }
 
 impl<T: StableDeref> FrozenVec<T> {
     /// Push, immediately getting a reference to the element
     pub fn push_get(&self, val: T) -> &T::Target {
-        unsafe {
-            let vec = self.vec.get();
-            (*vec).push(val);
-            &*(&**(&*vec).get_unchecked((*vec).len() - 1) as *const T::Target)
-        }
+        let idx = {
+            let mut vec = self.vec.borrow_mut();
+            let idx = vec.len();
+            vec.push(val);
+            idx
+        };
+        // SAFETY: `idx` was just pushed and `FrozenVec` never removes elements.
+        unsafe { self.get_unchecked(idx) }
     }
 
     /// Returns a reference to an element.
     pub fn get(&self, index: usize) -> Option<&T::Target> {
-        unsafe {
-            let vec = self.vec.get();
-            (&*vec).get(index).map(|x| &**x)
-        }
+        let vec = self.vec.borrow();
+        let ret = vec.get(index).map(|x| &**x as *const T::Target);
+        drop(vec);
+        // SAFETY: `T: StableDeref` keeps `T::Target` at a stable address across `Vec`
+        // reallocations, and `FrozenVec` never removes or overwrites entries while `&self`
+        // is borrowed.
+        ret.map(|p| unsafe { &*p })
     }
 
     /// Returns a reference to an element, without doing bounds checking.
@@ -71,18 +70,20 @@ impl<T: StableDeref> FrozenVec<T> {
     ///
     /// `index` must be in bounds, i.e. it must be less than `self.len()`
     pub unsafe fn get_unchecked(&self, index: usize) -> &T::Target {
-        let vec = self.vec.get();
-        (&*vec).get_unchecked(index)
+        let vec = self.vec.borrow();
+        let ret = &**vec.get_unchecked(index) as *const T::Target;
+        drop(vec);
+        // SAFETY: `T: StableDeref` keeps `T::Target` at a stable address across `Vec`
+        // reallocations, and `FrozenVec` never removes or overwrites entries while `&self`
+        // is borrowed.
+        &*ret
     }
 }
 
 impl<T: Copy> FrozenVec<T> {
     /// Returns a copy of an element.
     pub fn get_copy(&self, index: usize) -> Option<T> {
-        unsafe {
-            let vec = self.vec.get();
-            (&*vec).get(index).copied()
-        }
+        self.vec.borrow().get(index).copied()
     }
 
     /// Returns an iterator of copies of the elements
@@ -96,10 +97,7 @@ impl<T: Copy> FrozenVec<T> {
 impl<T> FrozenVec<T> {
     /// Returns the number of elements in the vector.
     pub fn len(&self) -> usize {
-        unsafe {
-            let vec = self.vec.get();
-            (*vec).len()
-        }
+        self.vec.borrow().len()
     }
 
     /// Returns `true` if the vector contains no elements.
@@ -111,18 +109,18 @@ impl<T> FrozenVec<T> {
 impl<T: StableDeref> FrozenVec<T> {
     /// Returns the first element of the vector, or `None` if empty.
     pub fn first(&self) -> Option<&T::Target> {
-        unsafe {
-            let vec = self.vec.get();
-            (*vec).first().map(|x| &**x)
-        }
+        self.get(0)
     }
 
     /// Returns the last element of the vector, or `None` if empty.
     pub fn last(&self) -> Option<&T::Target> {
-        unsafe {
-            let vec = self.vec.get();
-            (*vec).last().map(|x| &**x)
-        }
+        let vec = self.vec.borrow();
+        let ret = vec.last().map(|x| &**x as *const T::Target);
+        drop(vec);
+        // SAFETY: `T: StableDeref` keeps `T::Target` at a stable address across `Vec`
+        // reallocations, and `FrozenVec` never removes or overwrites entries while `&self`
+        // is borrowed.
+        ret.map(|p| unsafe { &*p })
     }
     /// Returns an iterator over the vector.
     pub fn iter(&self) -> Iter<'_, T> {
@@ -131,10 +129,7 @@ impl<T: StableDeref> FrozenVec<T> {
 
     /// Returns the number of elements the vector can hold without reallocating.
     pub fn capacity(&self) -> usize {
-        unsafe {
-            let vec = self.vec.get();
-            (*vec).capacity()
-        }
+        self.vec.borrow().capacity()
     }
 }
 
@@ -231,7 +226,7 @@ impl<T> std::convert::AsMut<Vec<T>> for FrozenVec<T> {
     /// This is safe, as it requires a `&mut self`, ensuring nothing is using
     /// the 'frozen' contents.
     fn as_mut(&mut self) -> &mut Vec<T> {
-        unsafe { &mut *self.vec.get() }
+        self.vec.get_mut()
     }
 }
 
@@ -243,19 +238,8 @@ impl<T> Default for FrozenVec<T> {
 
 impl<T: Clone> Clone for FrozenVec<T> {
     fn clone(&self) -> Self {
-        // Vec::clone() will internally call Clone impls, which may reaccess the FrozenVec
-        // Instead, we iterate element-by-element.
-        let mut newvec;
-        unsafe {
-            let len = self.vec.get().as_ref().unwrap().len();
-            newvec = Vec::with_capacity(len);
-            for i in 0..len {
-                let element = self.vec.get().as_ref().unwrap()[i].clone();
-                newvec.push(element);
-            }
-        }
         Self {
-            vec: UnsafeCell::new(newvec),
+            vec: RefCell::new(self.vec.borrow().clone()),
         }
     }
 }
@@ -263,7 +247,7 @@ impl<T: Clone> Clone for FrozenVec<T> {
 impl<T> From<Vec<T>> for FrozenVec<T> {
     fn from(vec: Vec<T>) -> Self {
         Self {
-            vec: UnsafeCell::new(vec),
+            vec: RefCell::new(vec),
         }
     }
 }
@@ -324,23 +308,7 @@ where
     T::Target: PartialEq,
 {
     fn eq(&self, other: &Self) -> bool {
-        let selflen = self.len();
-        if selflen != other.len() {
-            return false;
-        }
-
-        // Vec::eq() will internally call PartialEq impls, which may reaccess the FrozenVec
-        // Instead, we iterate element-by-element.
-        for i in 0..selflen {
-            unsafe {
-                let self_element_ref = &self.vec.get().as_ref().unwrap()[i];
-                let other_element_ref = &other.vec.get().as_ref().unwrap()[i];
-                if other_element_ref != self_element_ref {
-                    return false;
-                }
-            }
-        }
-        true
+        *self.vec.borrow() == *other.vec.borrow()
     }
 }
 
