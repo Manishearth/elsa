@@ -19,7 +19,6 @@ use std::hash::RandomState;
 use std::iter::{FromIterator, IntoIterator};
 use std::ops::Index;
 
-use std::ptr::NonNull;
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::AtomicPtr;
 use std::sync::atomic::AtomicUsize;
@@ -832,33 +831,6 @@ impl<T: Copy> LockFreeFrozenVec<T> {
         let local_index = index - prior_total_buffer_size(buffer_idx);
         unsafe { *buffer_ptr.add(local_index) }
     }
-
-    /// Run a function on each buffer in the vector.
-    ///
-    /// ## Arguments
-    /// - `func`: a function that takes a slice to the buffer and the buffer index
-    ///
-    fn for_each_buffer(&self, mut func: impl FnMut(&[T], usize)) {
-        // for each buffer, run the function
-        for buffer_index in 0..NUM_BUFFERS {
-            // get the buffer pointer
-            if let Some(buffer_ptr) = NonNull::new(self.data[buffer_index].load(Ordering::Acquire))
-            {
-                // get the buffer size and index
-                let buffer_size = buffer_size(buffer_index);
-
-                // create a slice from the buffer pointer and size
-                let buffer_slice =
-                    unsafe { std::slice::from_raw_parts(buffer_ptr.as_ptr(), buffer_size) };
-
-                // run the function
-                func(buffer_slice, buffer_index);
-            } else {
-                // no data in this buffer, so we're done
-                break;
-            }
-        }
-    }
 }
 
 impl<T: Copy + PartialEq> PartialEq for LockFreeFrozenVec<T> {
@@ -918,32 +890,46 @@ fn test_non_lockfree_unchecked() {
 
 impl<T: Copy + Clone> Clone for LockFreeFrozenVec<T> {
     fn clone(&self) -> Self {
-        let mut coppied_data = Self::null();
-        // for each buffer, copy the data
-        self.for_each_buffer(|buffer_slice, buffer_index| {
-            // allocate a new buffer
-            let layout = Self::layout(buffer_slice.len());
-            let new_buffer_ptr = unsafe { std::alloc::alloc(layout).cast::<T>() };
-            assert!(!new_buffer_ptr.is_null());
-            // copy the data to the new buffer
-            unsafe {
-                std::ptr::copy_nonoverlapping(
-                    buffer_slice.as_ptr(),
-                    new_buffer_ptr,
-                    buffer_slice.len(),
-                );
-            };
-            // store the new buffer pointer
-            *coppied_data[buffer_index].get_mut() = new_buffer_ptr;
-        });
-
-        Self {
-            data: coppied_data,
-            // Since stores always use `Ordering::Release`, this call to `self.len()` (which uses `Ordering::Acquire`) reults
-            // in the operation overall being `Ordering::Relaxed`
-            len: AtomicUsize::new(self.len()),
-            locked: AtomicBool::new(false),
+        // Load `len` with `Acquire` before reading any buffers so every element in `0..len`
+        // and its backing buffer pointer are already initialized and immutable.
+        let len = self.len();
+        if len == 0 {
+            return Self::new();
         }
+
+        let mut cloned = Self::new();
+        let last_buffer = buffer_index(len - 1);
+        let mut remaining = len;
+
+        for buffer_idx in 0..=last_buffer {
+            let cap = buffer_size(buffer_idx);
+            let to_copy = remaining.min(cap);
+            remaining -= to_copy;
+
+            let src_ptr = self.data[buffer_idx].load(Ordering::Acquire);
+            debug_assert!(!src_ptr.is_null());
+
+            let layout = Self::layout(cap);
+            // SAFETY: `len > 0` implies `push` already verified `T` is not a ZST, and `cap > 0`.
+            let new_buffer_ptr = unsafe { std::alloc::alloc(layout).cast::<T>() };
+            if new_buffer_ptr.is_null() {
+                std::alloc::handle_alloc_error(layout);
+            }
+
+            // SAFETY: Every buffer pointer and slot in `0..len` is initialized before `self.len`
+            // is stored with `Release` and is never mutated again, so `src_ptr` holds `to_copy`
+            // initialized elements disjoint from concurrent `push` writes at indices `>= len`,
+            // and `new_buffer_ptr` has capacity `cap >= to_copy`.
+            unsafe {
+                std::ptr::copy_nonoverlapping(src_ptr, new_buffer_ptr, to_copy);
+            }
+
+            *cloned.data[buffer_idx].get_mut() = new_buffer_ptr;
+        }
+
+        debug_assert_eq!(remaining, 0);
+        *cloned.len.get_mut() = len;
+        cloned
     }
 }
 
