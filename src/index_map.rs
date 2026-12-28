@@ -268,6 +268,30 @@ impl<K, V, S> FrozenIndexMap<K, V, S> {
         unsafe { &mut *self.map.get() }
     }
 
+    /// Returns the number of elements in the map.
+    pub fn len(&self) -> usize {
+        assert!(!self.in_use.get());
+        self.in_use.set(true);
+        let ret = unsafe {
+            let map = self.map.get();
+            (*map).len()
+        };
+        self.in_use.set(false);
+        ret
+    }
+
+    /// Returns the number of elements the map can hold without reallocating.
+    pub fn capacity(&self) -> usize {
+        assert!(!self.in_use.get());
+        self.in_use.set(true);
+        let ret = unsafe {
+            let map = self.map.get();
+            (*map).capacity()
+        };
+        self.in_use.set(false);
+        ret
+    }
+
     /// Returns true if the map contains no elements.
     pub fn is_empty(&self) -> bool {
         assert!(!self.in_use.get());

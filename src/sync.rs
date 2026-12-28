@@ -284,6 +284,11 @@ impl<K, V, S> FrozenMap<K, V, S> {
         map.is_empty()
     }
 
+    /// Returns the number of elements the map can hold without reallocating.
+    pub fn capacity(&self) -> usize {
+        self.map.read().unwrap().capacity()
+    }
+
     // TODO add more
 }
 
@@ -471,6 +476,11 @@ impl<T> FrozenVec<T> {
     /// Returns `true` if the vector contains no elements.
     pub fn is_empty(&self) -> bool {
         self.len() == 0
+    }
+
+    /// Returns the number of elements the vector can hold without reallocating.
+    pub fn capacity(&self) -> usize {
+        self.vec.read().unwrap().capacity()
     }
 }
 
