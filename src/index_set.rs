@@ -244,6 +244,35 @@ impl<T, S> FrozenIndexSet<T, S> {
         unsafe { &mut *self.set.get() }
     }
 
+    /// Returns the number of elements in the set.
+    pub fn len(&self) -> usize {
+        assert!(!self.in_use.get());
+        self.in_use.set(true);
+        let ret = unsafe {
+            let set = self.set.get();
+            (*set).len()
+        };
+        self.in_use.set(false);
+        ret
+    }
+
+    /// Returns the number of elements the set can hold without reallocating.
+    pub fn capacity(&self) -> usize {
+        assert!(!self.in_use.get());
+        self.in_use.set(true);
+        let ret = unsafe {
+            let set = self.set.get();
+            (*set).capacity()
+        };
+        self.in_use.set(false);
+        ret
+    }
+
+    /// Returns true if the set contains no elements.
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
     // TODO add more
 }
 

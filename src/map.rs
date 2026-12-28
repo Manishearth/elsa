@@ -30,41 +30,6 @@ impl<K: Eq + Hash, V> FrozenMap<K, V> {
             in_use: Cell::new(false),
         }
     }
-
-    /// # Examples
-    ///
-    /// ```
-    /// use elsa::FrozenMap;
-    ///
-    /// let map = FrozenMap::new();
-    /// assert_eq!(map.len(), 0);
-    /// map.insert(1, Box::new("a"));
-    /// assert_eq!(map.len(), 1);
-    /// ```
-    pub fn len(&self) -> usize {
-        assert!(!self.in_use.get());
-        self.in_use.set(true);
-        let len = unsafe {
-            let map = self.map.get();
-            (*map).len()
-        };
-        self.in_use.set(false);
-        len
-    }
-
-    /// # Examples
-    ///
-    /// ```
-    /// use elsa::FrozenMap;
-    ///
-    /// let map = FrozenMap::new();
-    /// assert_eq!(map.is_empty(), true);
-    /// map.insert(1, Box::new("a"));
-    /// assert_eq!(map.is_empty(), false);
-    /// ```
-    pub fn is_empty(&self) -> bool {
-        self.len() == 0
-    }
 }
 
 impl<K: Eq + Hash, V: StableDeref, S: BuildHasher> FrozenMap<K, V, S> {
@@ -146,6 +111,52 @@ impl<K: Eq + Hash, V: StableDeref, S: BuildHasher> FrozenMap<K, V, S> {
 }
 
 impl<K, V, S> FrozenMap<K, V, S> {
+    /// # Examples
+    ///
+    /// ```
+    /// use elsa::FrozenMap;
+    ///
+    /// let map = FrozenMap::new();
+    /// assert_eq!(map.len(), 0);
+    /// map.insert(1, Box::new("a"));
+    /// assert_eq!(map.len(), 1);
+    /// ```
+    pub fn len(&self) -> usize {
+        assert!(!self.in_use.get());
+        self.in_use.set(true);
+        let len = unsafe {
+            let map = self.map.get();
+            (*map).len()
+        };
+        self.in_use.set(false);
+        len
+    }
+
+    /// # Examples
+    ///
+    /// ```
+    /// use elsa::FrozenMap;
+    ///
+    /// let map = FrozenMap::new();
+    /// assert_eq!(map.is_empty(), true);
+    /// map.insert(1, Box::new("a"));
+    /// assert_eq!(map.is_empty(), false);
+    /// ```
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+    /// Returns the number of elements the map can hold without reallocating.
+    pub fn capacity(&self) -> usize {
+        assert!(!self.in_use.get());
+        self.in_use.set(true);
+        let ret = unsafe {
+            let map = self.map.get();
+            (*map).capacity()
+        };
+        self.in_use.set(false);
+        ret
+    }
+
     /// Collects the contents of this map into a vector of tuples.
     ///
     /// The order of the entries is as if iterating a [`HashMap`] (stochastic).
@@ -317,7 +328,87 @@ impl<K: Clone + Ord, V: StableDeref> FrozenBTreeMap<K, V> {
             in_use: Cell::new(false),
         }
     }
+}
 
+impl<K: Clone + Ord, V: StableDeref> FrozenBTreeMap<K, V> {
+    // these should never return &K or &V
+    // these should never delete any entries
+    pub fn insert(&self, k: K, v: V) -> &V::Target {
+        assert!(!self.in_use.get());
+        self.in_use.set(true);
+        let ret = unsafe {
+            let map = self.map.get();
+            &*(*map).entry(k).or_insert(v)
+        };
+        self.in_use.set(false);
+        ret
+    }
+
+    /// Returns a reference to the value corresponding to the key.
+    ///
+    /// The key may be any borrowed form of the map's key type, but
+    /// [`Ord`] on the borrowed form *must* match those for
+    /// the key type.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use elsa::FrozenBTreeMap;
+    ///
+    /// let map = FrozenBTreeMap::new();
+    /// map.insert(1, Box::new("a"));
+    /// assert_eq!(map.get(&1), Some(&"a"));
+    /// assert_eq!(map.get(&2), None);
+    /// ```
+    pub fn get<Q>(&self, k: &Q) -> Option<&V::Target>
+    where
+        K: Borrow<Q>,
+        Q: Ord + ?Sized,
+    {
+        assert!(!self.in_use.get());
+        self.in_use.set(true);
+        let ret = unsafe {
+            let map = self.map.get();
+            (*map).get(k).map(|x| &**x)
+        };
+        self.in_use.set(false);
+        ret
+    }
+
+    /// Applies a function to the owner of the value corresponding to the key (if any).
+    ///
+    /// The key may be any borrowed form of the map's key type, but
+    /// [`Ord`] on the borrowed form *must* match those for
+    /// the key type.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use elsa::FrozenBTreeMap;
+    ///
+    /// let map = FrozenBTreeMap::new();
+    /// map.insert(1, Box::new("a"));
+    /// assert_eq!(map.map_get(&1, Clone::clone), Some(Box::new("a")));
+    /// assert_eq!(map.map_get(&2, Clone::clone), None);
+    /// ```
+    pub fn map_get<Q, T, F>(&self, k: &Q, f: F) -> Option<T>
+    where
+        K: Borrow<Q>,
+        Q: Ord + ?Sized,
+        F: FnOnce(&V) -> T,
+    {
+        assert!(!self.in_use.get());
+        self.in_use.set(true);
+        let ret = unsafe {
+            let map = self.map.get();
+            (*map).get(k).map(f)
+        };
+        self.in_use.set(false);
+        ret
+    }
+}
+
+impl<K, V> FrozenBTreeMap<K, V> {
     /// # Examples
     ///
     /// ```
@@ -352,87 +443,6 @@ impl<K: Clone + Ord, V: StableDeref> FrozenBTreeMap<K, V> {
     pub fn is_empty(&self) -> bool {
         self.len() == 0
     }
-}
-
-impl<K: Clone + Ord, V: StableDeref> FrozenBTreeMap<K, V> {
-    // these should never return &K or &V
-    // these should never delete any entries
-    pub fn insert(&self, k: K, v: V) -> &V::Target {
-        assert!(!self.in_use.get());
-        self.in_use.set(true);
-        let ret = unsafe {
-            let map = self.map.get();
-            &*(*map).entry(k).or_insert(v)
-        };
-        self.in_use.set(false);
-        ret
-    }
-
-    /// Returns a reference to the value corresponding to the key.
-    ///
-    /// The key may be any borrowed form of the map's key type, but
-    /// [`Hash`] and [`Eq`] on the borrowed form *must* match those for
-    /// the key type.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// use elsa::FrozenBTreeMap;
-    ///
-    /// let map = FrozenBTreeMap::new();
-    /// map.insert(1, Box::new("a"));
-    /// assert_eq!(map.get(&1), Some(&"a"));
-    /// assert_eq!(map.get(&2), None);
-    /// ```
-    pub fn get<Q>(&self, k: &Q) -> Option<&V::Target>
-    where
-        K: Borrow<Q>,
-        Q: Ord + ?Sized,
-    {
-        assert!(!self.in_use.get());
-        self.in_use.set(true);
-        let ret = unsafe {
-            let map = self.map.get();
-            (*map).get(k).map(|x| &**x)
-        };
-        self.in_use.set(false);
-        ret
-    }
-
-    /// Applies a function to the owner of the value corresponding to the key (if any).
-    ///
-    /// The key may be any borrowed form of the map's key type, but
-    /// [`Hash`] and [`Eq`] on the borrowed form *must* match those for
-    /// the key type.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// use elsa::FrozenBTreeMap;
-    ///
-    /// let map = FrozenBTreeMap::new();
-    /// map.insert(1, Box::new("a"));
-    /// assert_eq!(map.map_get(&1, Clone::clone), Some(Box::new("a")));
-    /// assert_eq!(map.map_get(&2, Clone::clone), None);
-    /// ```
-    pub fn map_get<Q, T, F>(&self, k: &Q, f: F) -> Option<T>
-    where
-        K: Borrow<Q>,
-        Q: Ord + ?Sized,
-        F: FnOnce(&V) -> T,
-    {
-        assert!(!self.in_use.get());
-        self.in_use.set(true);
-        let ret = unsafe {
-            let map = self.map.get();
-            (*map).get(k).map(f)
-        };
-        self.in_use.set(false);
-        ret
-    }
-}
-
-impl<K, V> FrozenBTreeMap<K, V> {
     /// Collects the contents of this map into a vector of tuples.
     ///
     /// The order of the entries is as if iterating a [`BTreeMap`] (ordered by key).
@@ -535,7 +545,7 @@ impl<K: Clone, V: Clone> Clone for FrozenBTreeMap<K, V> {
     }
 }
 
-impl<K: Eq + Hash, V: PartialEq + StableDeref> PartialEq for FrozenBTreeMap<K, V> {
+impl<K: PartialEq, V: PartialEq> PartialEq for FrozenBTreeMap<K, V> {
     fn eq(&self, other: &Self) -> bool {
         assert!(!self.in_use.get());
         assert!(!other.in_use.get());

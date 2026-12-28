@@ -104,6 +104,11 @@ impl<T> FrozenVec<T> {
     pub fn is_empty(&self) -> bool {
         self.len() == 0
     }
+
+    /// Returns the number of elements the vector can hold without reallocating.
+    pub fn capacity(&self) -> usize {
+        self.vec.borrow().capacity()
+    }
 }
 
 impl<T: StableDeref> FrozenVec<T> {
@@ -125,11 +130,6 @@ impl<T: StableDeref> FrozenVec<T> {
     /// Returns an iterator over the vector.
     pub fn iter(&self) -> Iter<'_, T> {
         self.into_iter()
-    }
-
-    /// Returns the number of elements the vector can hold without reallocating.
-    pub fn capacity(&self) -> usize {
-        self.vec.borrow().capacity()
     }
 }
 
